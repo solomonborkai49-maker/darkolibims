@@ -926,6 +926,16 @@
           onkeydown="if (event.key === 'Enter') attemptLogin();"
         />
         <p
+          style="
+            text-align: center;
+            color: var(--muted);
+            font-size: 0.75rem;
+            margin: 0 0 8px;
+          "
+        >
+          Developed by Software Vala Liberia, Inc.
+        </p>
+        <p
           id="loginErr"
           style="
             color: var(--red);
@@ -957,7 +967,7 @@
           <button data-v="finance">Financial Reports</button>
           <button data-v="aging">Aged Receivables</button>
           <button data-v="alerts">Alerts</button>
-          <button data-v="settings" data-admin-only>Settings</button>
+          <button data-v="settings">Settings &amp; Profile</button>
         </nav>
         <div class="sidefoot">
           <div class="userbadge" id="userBadge"></div>
@@ -1355,7 +1365,7 @@
           return cloudUsers.map((user) => ({
             ...user,
             u: user.username,
-            name: user.username,
+            name: user.name || user.username,
           }));
         try {
           const u = JSON.parse(localStorage.getItem(K_USERS));
@@ -1395,6 +1405,7 @@
             sessionStorage.setItem("darko_api_token", cloudToken);
             currentRole = auth.user.role;
             currentUser = auth.user.username;
+            currentProfileName = auth.user.name || currentUser;
             sessionStorage.setItem(
               "darko_session",
               JSON.stringify({
@@ -1499,6 +1510,7 @@
         }
         currentRole = found.role;
         currentUser = found.u;
+        currentProfileName = found.name || found.u;
         markSessionActivity();
         sessionStorage.setItem("darko_session", JSON.stringify({ u: found.u }));
         $("#loginWrap").style.display = "none";
@@ -1520,6 +1532,9 @@
         sessionStorage.removeItem("darko_last_activity");
         currentRole = null;
         currentUser = null;
+        currentProfileName = "";
+        cloudAccountsUpdatedAt = null;
+        cloudAccountCount = null;
         $("#loginWrap").style.display = "flex";
         $("#loginUser").value = "";
         $("#loginPass").value = "";
@@ -1533,7 +1548,7 @@
         if (b)
           b.innerHTML =
             "<b>" +
-            esc(currentUser || "") +
+            esc(currentProfileName || currentUser || "") +
             '</b><br><small style="opacity:.85">Role: ' +
             (currentRole === "admin"
               ? "Administrator - full access"
@@ -1562,7 +1577,8 @@
         parties = [],
         ledger = [],
         currentRole = null,
-        currentUser = null;
+        currentUser = null,
+        currentProfileName = "";
       let cloudToken = sessionStorage.getItem("darko_api_token") || "",
         cloudVersion = null,
         cloudReady = false,
@@ -1570,6 +1586,8 @@
         localDatabaseHadData = false,
         cloudPolling = null,
         cloudRealtimeAbort = null,
+        cloudAccountsUpdatedAt = null,
+        cloudAccountCount = null,
         cloudSaveTimer = null,
         cloudHydrating = false,
         restoreCloudSession = false,
@@ -1634,6 +1652,9 @@
             sessionStorage.removeItem("darko_session");
             currentRole = null;
             currentUser = null;
+            currentProfileName = "";
+            cloudAccountsUpdatedAt = null;
+            cloudAccountCount = null;
             if (databaseReady) persist(false);
             const loginApi = $("#loginApiBase");
             if (loginApi) loginApi.value = apiBase();
@@ -1734,6 +1755,7 @@
       }
       async function refreshCloudUsers() {
         cloudUsers = await apiRequest("/auth/users");
+        renderAccountRows();
         return cloudUsers;
       }
       async function pushSharedWorkspace(initial = false) {
@@ -1876,11 +1898,48 @@
                   try {
                     const event = JSON.parse(data);
                     if (
-                      Number(event.version) !== Number(cloudVersion ?? 0) &&
+                      Number.isFinite(Number(event.accountsUpdatedAt)) &&
+                      Number.isFinite(Number(event.accountCount)) &&
+                      (Number(event.accountsUpdatedAt) !==
+                        Number(cloudAccountsUpdatedAt ?? -1) ||
+                        Number(event.accountCount) !==
+                          Number(cloudAccountCount ?? -1))
+                    ) {
+                      const previousRole = currentRole;
+                      const profile = await apiRequest("/auth/profile");
+                      cloudAccountsUpdatedAt = Number(event.accountsUpdatedAt);
+                      cloudAccountCount = Number(event.accountCount);
+                      currentUser = profile.username;
+                      currentProfileName = profile.name || profile.username;
+                      currentRole = profile.role;
+                      applyRole();
+                      if (isAdmin()) await refreshCloudUsers();
+                      if ($("#view-settings")?.classList.contains("active")) {
+                        if (previousRole !== currentRole) renderSettings();
+                        else {
+                          const nameInput = $("#profileName");
+                          if (nameInput) nameInput.value = currentProfileName;
+                          renderAccountRows();
+                        }
+                      }
+                    }
+                    const nextVersion = Number(event.version);
+                    if (
+                      Number.isFinite(nextVersion) &&
+                      nextVersion !== Number(cloudVersion ?? 0) &&
                       !cloudDirty
                     )
                       await pollSharedWorkspace(false);
-                  } catch {}
+                  } catch (error) {
+                    if (error.status === 401) {
+                      logout();
+                      toast(
+                        "Your shared account changed. Please sign in again.",
+                        true,
+                      );
+                      return;
+                    }
+                  }
                 }
               }
             } catch (error) {
@@ -2056,7 +2115,7 @@
             accounts = cloudUsers.map((user) => ({
               u: user.username,
               role: user.role,
-              name: user.username,
+              name: user.name || user.username,
             }));
           else {
             try {
@@ -3366,47 +3425,120 @@
       }
 
       /* ---------- Settings ---------- */
+      function accountRowsMarkup(users) {
+        return (
+          users
+            .map(
+              (user, i) => `<tr>
+          <td><code>${esc(user.u)}</code></td>
+          <td>${esc(user.name || user.u)}</td>
+          <td><span class="badge ${user.role === "admin" ? "b-cat" : "b-ok"}">${user.role === "admin" ? "Administrator" : "Cashier"}</span></td>
+          <td>${user.createdAt ? new Date(user.createdAt).toLocaleDateString() : "—"}</td>
+          <td>
+            <button class="btn sm ghost" onclick="renameUser(${i})">Username</button>
+            <button class="btn sm ghost" onclick="editUserName(${i})">Display name</button>
+            <button class="btn sm ghost" onclick="changeRole(${i})">Change role</button>
+            <button class="btn sm ghost" onclick="resetPw(${i})">Reset password</button>
+            ${user.u.toLowerCase() === String(currentUser || "").toLowerCase() ? "" : `<button class="btn sm danger" onclick="delUser(${i})">Delete</button>`}
+          </td>
+        </tr>`,
+            )
+            .join("") ||
+          '<tr><td colspan="5" class="empty">No shared accounts yet.</td></tr>'
+        );
+      }
+      function renderAccountRows() {
+        const body = $("#accountRows");
+        if (body) body.innerHTML = accountRowsMarkup(loadUsers());
+      }
+      function profilePanelMarkup() {
+        const connected = Boolean(cloudToken);
+        return `<div class="panel"><h3>My Profile</h3>
+          <p class="settings-note">Your profile and password are managed by the shared server. Passwords are stored as bcrypt hashes. Changing your password signs out your other devices.</p>
+          <div class="form-grid">
+            <div><label>Display name</label><input id="profileName" value="${esc(currentProfileName || currentUser || "")}" maxlength="100" style="width:100%"></div>
+            <div><label>Username</label><input value="${esc(currentUser || "")}" readonly style="width:100%"></div>
+            <div><label>Role</label><input value="${esc(currentRole || "")}" readonly style="width:100%"></div>
+            <div><label>Current password</label><input id="profileCurrentPassword" type="password" autocomplete="current-password" style="width:100%"></div>
+            <div><label>New password (14+ characters)</label><input id="profileNewPassword" type="password" autocomplete="new-password" style="width:100%"></div>
+            <div><label>Confirm new password</label><input id="profileConfirmPassword" type="password" autocomplete="new-password" style="width:100%"></div>
+          </div>
+          <div style="text-align:right;margin-top:12px"><button class="btn" onclick="saveMyProfile()" ${connected ? "" : "disabled"}>Save Profile</button></div>
+          ${connected ? "" : '<div class="settings-note">Sign in through the shared Neon API to edit a profile across devices.</div>'}
+        </div>`;
+      }
+      async function saveMyProfile() {
+        if (!cloudToken) {
+          toast(
+            "A shared server login is required to save profile changes",
+            true,
+          );
+          return;
+        }
+        const name = $("#profileName").value.trim();
+        const currentPassword = $("#profileCurrentPassword").value;
+        const newPassword = $("#profileNewPassword").value;
+        const confirmPassword = $("#profileConfirmPassword").value;
+        const changingPassword = Boolean(
+          currentPassword || newPassword || confirmPassword,
+        );
+        if (!name) return toast("Display name is required", true);
+        if (
+          changingPassword &&
+          (!currentPassword ||
+            newPassword.length < 14 ||
+            newPassword !== confirmPassword)
+        )
+          return toast(
+            "Enter your current password and a matching new password of at least 14 characters",
+            true,
+          );
+        try {
+          const profile = await apiRequest("/auth/profile", {
+            method: "PATCH",
+            body: JSON.stringify({ name }),
+          });
+          currentProfileName = profile.name || currentUser;
+          applyRole();
+          if (changingPassword) {
+            await apiRequest("/auth/profile/password", {
+              method: "PATCH",
+              body: JSON.stringify({ currentPassword, newPassword }),
+            });
+            logout();
+            toast("Password changed. Sign in again on this device.");
+            return;
+          }
+          if (isAdmin()) await refreshCloudUsers();
+          renderSettings();
+          toast("Profile saved to the shared server");
+        } catch (error) {
+          toast(error.message || "Could not save profile", true);
+        }
+      }
       function renderSettings() {
+        const profilePanel = profilePanelMarkup();
         if (!isAdmin()) {
           $("#view-settings").innerHTML =
-            '<div class="panel"><h3> Access denied</h3><p class="sub">Settings are restricted to administrators. Please contact your admin.</p></div>';
+            `<h2>Settings &amp; Profile</h2>${profilePanel}`;
           return;
         }
         const users = loadUsers();
         $("#view-settings").innerHTML =
-          `<h2>Settings &amp; Data</h2><div class="sub">Configure the NestJS shared database to sign in and keep the same inventory on every device.</div><div class="settings-note" id="databaseStatus">${cloudReady ? `Shared database connected · version ${cloudVersion}` : databaseReady ? "IndexedDB connected · local offline database" : "Connecting to local database…"}</div>
+          `<h2>Settings &amp; Data</h2>${profilePanel}<div class="sub">Configure the shared API and business preferences. The API connects to Neon using its server-side DATABASE_URL.</div><div class="settings-note" id="databaseStatus">${cloudReady ? `Shared database connected · version ${cloudVersion}` : databaseReady ? "IndexedDB connected · local offline database" : "Connecting to local database…"}</div>
   <div class="panel"><h3>Preferences</h3><div class="form-grid">
-    <div class="full"><label>NestJS shared API address</label><input id="sApiUrl" type="url" value="${esc(settings.apiUrl || "")}" placeholder="https://your-api.example" style="width:100%"><small>Enter the public server origin. The API endpoints must be available under /api.</small></div>
+    <div class="full"><label>Shared API address</label><input id="sApiUrl" type="url" value="${esc(apiBase())}" placeholder="https://your-api.example" style="width:100%"><small>Public API origin only. Configure the Neon database URL as the server secret DATABASE_URL; do not paste database credentials here.</small></div>
     <div><label>Currency symbol</label><input id="sCur" value="${esc(settings.currency)}" style="width:100%"></div><div><label>LRD per 1 USD rate</label><input id="sRate" type="number" min="0.0001" step="0.01" value="${Number(settings.lrdRate || 190)}" style="width:100%"></div>
     <div><label>Low-stock threshold (units)</label><input id="sLow" type="number" min="1" value="${settings.lowStock}" style="width:100%"></div>
     <div><label>Expiry warning (days ahead)</label><input id="sExp" type="number" min="1" value="${settings.expiryDays}" style="width:100%"></div><div><label>System name</label><input id="sAppName" value="${esc(settings.appName || "Darko Pharma IMS")}" style="width:100%"></div><div><label>Business name on receipts</label><input id="sBiz" value="${esc(settings.businessName || "DARKO PHARMACEUTICALS & MEDICAL SUPPLIES")}" style="width:100%"></div><div><label>Logo image</label><input id="sLogo" type="file" accept="image/*" style="width:100%"></div><div><label>Background image</label><input id="sBg" type="file" accept="image/*" style="width:100%"><small>${settings.background ? "Custom background active" : "Default medicine background active"}</small> <button class="btn sm ghost" type="button" onclick="resetBackground()">Restore default medicine background</button></div><div><label>Login dashboard logo</label><input id="sLoginLogo" type="file" accept="image/*" style="width:100%"><small>${settings.loginLogo ? "Custom login logo active" : settings.logo ? "Using system logo" : "Default D logo active"}</small></div><div><label>Login dashboard background</label><input id="sLoginBg" type="file" accept="image/*" style="width:100%"><small>${settings.loginBackground ? "Custom login background active" : "Default medicine login image active"}</small> <button class="btn sm ghost" type="button" onclick="resetLoginBranding()">Restore default login design</button></div>
-  </div><div style="text-align:right;margin-top:12px"><button class="btn" onclick="saveSettings()"> Save Preferences</button></div></div>
-  <div class="panel"><h3>User Accounts (Admin)</h3><div class="settings-note">Shared accounts are managed by the NestJS server and use bcrypt password hashes. The server role controls access to shared records on every device.</div>
-    <table><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Actions</th></tr></thead><tbody>
-    ${users
-      .map(
-        (
-          u,
-          i,
-        ) => `<tr><td><code>${esc(u.u)}</code></td><td>${esc(u.name || "")}</td><td><span class="badge ${u.role === "admin" ? "b-cat" : "b-ok"}">${u.role === "admin" ? "Administrator" : "Cashier"}</span></td>
-    <td><button class="btn sm ghost" onclick="renameUser(${i})">Change Username</button> <button class="btn sm ghost" onclick="resetPw(${i})">Reset Password</button> ${u.u.toLowerCase() === "admin" ? "" : '<button class="btn sm danger" onclick="delUser(' + i + ')">Delete</button>'}</td></tr>`,
-      )
-      .join("")}
-    </tbody></table>
-    <div class="toolbar" style="margin-top:12px"><input id="nuUser" placeholder="new username" style="width:150px"><input id="nuPass" placeholder="password (14+ characters)" style="width:210px"><select id="nuRole"><option value="cashier">Cashier</option><option value="admin">Administrator</option></select><button class="btn sm" onclick="addUser()"> Add User</button></div>
+  </div><div style="text-align:right;margin-top:12px"><button class="btn" onclick="saveSettings()">Save Preferences</button></div></div>
+  <div class="panel"><h3>User Accounts (Admin)</h3><div class="settings-note">Shared accounts are stored in Neon through the NestJS API. Passwords use bcrypt hashes. Role and credential changes revoke affected sessions across devices.</div>
+    <div style="overflow:auto"><table><thead><tr><th>Username</th><th>Display name</th><th>Role</th><th>Created</th><th>Actions</th></tr></thead><tbody id="accountRows">${accountRowsMarkup(users)}</tbody></table></div>
+    <div class="toolbar" style="margin-top:12px"><input id="nuUser" placeholder="username" style="width:145px"><input id="nuName" placeholder="display name" style="width:160px"><input id="nuPass" type="password" autocomplete="new-password" placeholder="password (14+ characters)" style="width:210px"><select id="nuRole"><option value="cashier">Cashier</option><option value="admin">Administrator</option></select><button class="btn sm" onclick="addUser()">Add Shared Account</button></div>
   </div>
-  <div class="panel"><h3>Data Tools</h3>
-    <div class="toolbar">${cloudToken ? `${!cloudReady && isAdmin() ? '<button class="btn" onclick="initializeSharedWorkspace()">Initialize Shared Database from This Browser</button>' : ""}<button class="btn ghost" onclick="pullSharedAction()">Load Latest Shared Data</button>${isAdmin() ? '<button class="btn ghost" onclick="forcePushSharedAction()">Push Local Data to Shared Database</button>' : ""}` : '<span class="settings-note">Sign in with the shared API URL to synchronize devices.</span>'}</div>
-    <div class="toolbar">
-      <button class="btn ghost" onclick="exportCSV()">Export Inventory CSV</button><button class="btn ghost" onclick="document.getElementById('bulkFile').click()">Bulk Upload CSV</button><input id="bulkFile" type="file" accept=".csv,text/csv" style="display:none" onchange="importInventoryCSV(this)"><button class="btn ghost" onclick="printInventoryA4()">Print Inventory A4</button>
-      <button class="btn ghost" onclick="exportSalesCSV()"> Export Sales CSV</button>
-          <button class="btn ghost" onclick="backupJSON()">Full Backup / Extract (JSON)</button><button class="btn ghost" onclick="document.getElementById('restoreFile').click()">Restore Full Backup (JSON)</button><input id="restoreFile" type="file" accept=".json,application/json" style="display:none" onchange="restoreJSON(this)">
-      <button class="btn ghost" onclick="exportDataCSV()"> Full Data Extract (CSV)</button><button class="btn ghost" onclick="exportCSS()">Export CSS Feature</button><button class="btn ghost" onclick="installApp()">Install POS App</button>
-      <button class="btn warn" onclick="resetData()"> Reset to PDF seed data</button>
-    </div>
-    <div class="settings-note">
-      <b>Shared records:</b> configure the NestJS API address above on each new device, then sign in with a server account. Existing data is stored in PostgreSQL and refreshes across browsers. Offline edits stay on this device until synced; version conflicts require loading shared data or an administrator choosing which snapshot to push. Local backup and restore remains available.
-    </div>
+  <div class="panel"><h3>Data Tools</h3><div class="toolbar">${cloudToken ? `${!cloudReady && isAdmin() ? '<button class="btn" onclick="initializeSharedWorkspace()">Initialize Shared Database from This Browser</button>' : ""}<button class="btn ghost" onclick="pullSharedAction()">Load Latest Shared Data</button>${isAdmin() ? '<button class="btn ghost" onclick="forcePushSharedAction()">Push Local Data to Shared Database</button>' : ""}` : '<span class="settings-note">Sign in with the shared API to synchronize devices.</span>'}</div>
+    <div class="toolbar"><button class="btn ghost" onclick="exportCSV()">Export Inventory CSV</button><button class="btn ghost" onclick="document.getElementById('bulkFile').click()">Bulk Upload CSV</button><input id="bulkFile" type="file" accept=".csv,text/csv" style="display:none" onchange="importInventoryCSV(this)"><button class="btn ghost" onclick="printInventoryA4()">Print Inventory A4</button><button class="btn ghost" onclick="exportSalesCSV()">Export Sales CSV</button><button class="btn ghost" onclick="backupJSON()">Full Backup / Extract (JSON)</button><button class="btn ghost" onclick="document.getElementById('restoreFile').click()">Restore Full Backup (JSON)</button><input id="restoreFile" type="file" accept=".json,application/json" style="display:none" onchange="restoreJSON(this)"><button class="btn ghost" onclick="exportDataCSV()">Full Data Extract (CSV)</button><button class="btn ghost" onclick="exportCSS()">Export CSS Feature</button><button class="btn ghost" onclick="installApp()">Install POS App</button><button class="btn warn" onclick="resetData()">Reset to PDF seed data</button></div>
+    <div class="settings-note"><b>Shared records:</b> records and dates sync through the Neon-backed API. Other open clients receive event updates; periodic polling remains as a fallback. Local backup and restore remain available.</div>
   </div>`;
       }
       async function addUser() {
@@ -3425,7 +3557,12 @@
           try {
             await apiRequest("/auth/users", {
               method: "POST",
-              body: JSON.stringify({ username: u, password: p, role }),
+              body: JSON.stringify({
+                username: u,
+                name: $("#nuName").value.trim(),
+                password: p,
+                role,
+              }),
             });
             await refreshCloudUsers();
             renderSettings();
@@ -3451,7 +3588,8 @@
           u,
           p: await hashPassword(p),
           role,
-          name: u.charAt(0).toUpperCase() + u.slice(1),
+          name:
+            $("#nuName").value.trim() || u.charAt(0).toUpperCase() + u.slice(1),
         });
         saveUsers(users);
         renderSettings();
@@ -3538,6 +3676,78 @@
         }
         renderSettings();
         toast("Username updated");
+      }
+      async function editUserName(i) {
+        if (!requireAdmin()) return;
+        const users = loadUsers();
+        const account = users[i];
+        if (!account) return;
+        const name = prompt(
+          "Display name for " + account.u + ":",
+          account.name || account.u,
+        );
+        if (name === null) return;
+        if (!name.trim() || name.trim().length > 100)
+          return toast("Display name must be 1 to 100 characters", true);
+        try {
+          if (cloudToken) {
+            await apiRequest(
+              "/auth/users/" + encodeURIComponent(account.u) + "/profile",
+              { method: "PATCH", body: JSON.stringify({ name: name.trim() }) },
+            );
+            await refreshCloudUsers();
+          } else {
+            account.name = name.trim();
+            users[i] = account;
+            saveUsers(users);
+          }
+          renderSettings();
+          toast("Display name updated");
+        } catch (error) {
+          toast(error.message || "Could not update display name", true);
+        }
+      }
+      async function changeRole(i) {
+        if (!requireAdmin()) return;
+        const users = loadUsers();
+        const account = users[i];
+        if (!account) return;
+        const next = prompt(
+          "Role for " + account.u + " (admin or cashier):",
+          account.role,
+        );
+        if (next === null) return;
+        const role = next.trim().toLowerCase();
+        if (!["admin", "cashier"].includes(role))
+          return toast("Role must be admin or cashier", true);
+        if (
+          account.u.toLowerCase() === String(currentUser || "").toLowerCase() &&
+          role !== account.role
+        )
+          return toast("You cannot change your own role", true);
+        try {
+          if (cloudToken) {
+            await apiRequest(
+              "/auth/users/" + encodeURIComponent(account.u) + "/role",
+              { method: "PATCH", body: JSON.stringify({ role }) },
+            );
+            await refreshCloudUsers();
+          } else {
+            if (
+              account.role === "admin" &&
+              role !== "admin" &&
+              users.filter((user) => user.role === "admin").length <= 1
+            )
+              return toast("At least one administrator must remain", true);
+            account.role = role;
+            users[i] = account;
+            saveUsers(users);
+          }
+          renderSettings();
+          toast("Account role updated");
+        } catch (error) {
+          toast(error.message || "Could not update role", true);
+        }
       }
       function resetBackground() {
         if (!requireAdmin()) return;
@@ -4233,6 +4443,7 @@
         try {
           const profile = await apiRequest("/auth/profile");
           currentUser = profile.username;
+          currentProfileName = profile.name || profile.username;
           currentRole = profile.role;
           sessionStorage.setItem(
             "darko_session",
